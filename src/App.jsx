@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useState } from "react";
 import "./style.css";
 
 const TYPES = ["Arsa", "Tarla", "Daire", "Villa", "Bina"];
@@ -6,57 +6,125 @@ const money = n => new Intl.NumberFormat("tr-TR", {
   style: "currency", currency: "TRY", maximumFractionDigits: 0
 }).format(n || 0);
 
-const initial = {
-  type: "Arsa", city: "", district: "", neighborhood: "",
-  ada: "", parcel: "", area: "", zoning: "", notes: "",
-  comps: "", rooms: "", age: "", floor: ""
+const empty = {
+  type: "Arsa", address: "", city: "", district: "",
+  neighborhood: "", ada: "", parcel: "", area: "",
+  zoning: "", comps: "", rooms: "", age: "", floor: "",
+  lat: "", lon: ""
 };
 
 export default function App() {
-  const [form, setForm] = useState(initial);
+  const [form, setForm] = useState(empty);
   const [portfolio, setPortfolio] = useState(() => {
     try { return JSON.parse(localStorage.getItem("parselix_portfolio") || "[]"); }
     catch { return []; }
   });
   const [result, setResult] = useState(null);
   const [tab, setTab] = useState("analysis");
+  const [mode, setMode] = useState("address");
+  const [loading, setLoading] = useState(false);
+  const [message, setMessage] = useState("");
 
-  const update = (key, value) => setForm(p => ({ ...p, [key]: value }));
+  const update = (key, value) =>
+    setForm(old => ({ ...old, [key]: value }));
 
-  const comparablePrices = useMemo(() =>
-    form.comps.split(/[,\s;]+/)
-      .map(x => Number(x.replace(/\./g, "").replace(",", ".")))
-      .filter(x => Number.isFinite(x) && x > 0),
-    [form.comps]
-  );
+  async function findAddress(e) {
+    e?.preventDefault();
+    if (!form.address.trim()) {
+      setMessage("Lütfen adres gir.");
+      return;
+    }
+    setLoading(true);
+    setMessage("Adres aranıyor...");
+    try {
+      const url = "https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=1&q=" +
+        encodeURIComponent(form.address + ", Türkiye");
+      const response = await fetch(url, {
+        headers: { "Accept": "application/json" }
+      });
+      if (!response.ok) throw new Error("Adres servisine ulaşılamadı.");
+      const data = await response.json();
+      if (!data.length) {
+        setMessage("Adres bulunamadı. Daha açık bir adres deneyin.");
+        return;
+      }
+      const p = data[0];
+      const a = p.address || {};
+      const city = a.province || a.state || a.city || a.town || a.county || "";
+      const district = a.city_district || a.district || a.town || a.city || a.county || "";
+      const neighborhood = a.neighbourhood || a.suburb || a.village || a.quarter || "";
+      setForm(old => ({
+        ...old,
+        city,
+        district,
+        neighborhood,
+        lat: p.lat || "",
+        lon: p.lon || "",
+        address: p.display_name || old.address
+      }));
+      setMessage("Konum bulundu. Harita konumu ve adres bilgileri dolduruldu. Parsel ve imar bilgileri resmî kaynaktan ayrıca doğrulanmalıdır.");
+    } catch (err) {
+      setMessage(err.message || "Adres aranırken hata oluştu.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function openParcel() {
+    window.open("https://parselsorgu.tkgm.gov.tr/", "_blank");
+    setMessage("TKGM resmî parsel sorgusu açıldı. Parsel bilgilerini buradan kontrol edebilirsiniz.");
+  }
+
+  function openMap() {
+    if (!form.lat || !form.lon) {
+      setMessage("Önce adres araması yaparak konumu bulun.");
+      return;
+    }
+    window.open(
+      `https://www.openstreetmap.org/?mlat=${encodeURIComponent(form.lat)}&mlon=${encodeURIComponent(form.lon)}#map=17/${encodeURIComponent(form.lat)}/${encodeURIComponent(form.lon)}`,
+      "_blank"
+    );
+  }
 
   function analyze(e) {
     e.preventDefault();
     const area = Number(form.area);
-    if (!form.city || !form.district || !area || area <= 0) {
-      alert("Lütfen il, ilçe ve geçerli alan bilgilerini gir.");
+    const prices = form.comps.split(/[;,]+/)
+      .map(x => Number(x.trim().replace(/\s/g, "").replace(/\./g, "").replace(",", ".")))
+      .filter(x => Number.isFinite(x) && x > 0);
+
+    if (!form.city || !form.district) {
+      setMessage("Önce adres araması yapın veya il ve ilçe bilgilerini girin.");
       return;
     }
-    if (comparablePrices.length === 0) {
-      alert("Henüz emsal m² fiyatı girmedin. Bölgedeki benzer ilanları araştırıp m² fiyatlarını virgülle ayırarak gir.");
+    if (!area || area <= 0) {
+      setMessage("Alan bilgisini m² olarak girmeniz gerekiyor.");
       return;
     }
-    const sorted = [...comparablePrices].sort((a,b) => a-b);
+    if (!prices.length) {
+      setMessage("Henüz doğrulanmış emsal veri bağlantısı yok. Analiz için karşılaştırma m² fiyatlarını girmeniz gerekiyor.");
+      return;
+    }
+
+    const sorted = [...prices].sort((a,b) => a-b);
     const mid = Math.floor(sorted.length / 2);
-    const median = sorted.length % 2 ? sorted[mid] : (sorted[mid-1] + sorted[mid]) / 2;
+    const median = sorted.length % 2
+      ? sorted[mid]
+      : (sorted[mid - 1] + sorted[mid]) / 2;
     const base = median * area;
-    const confidence = sorted.length >= 6 ? "Orta" : sorted.length >= 3 ? "Düşük-Orta" : "Düşük";
+
     const output = {
       ...form, area, median, base,
       quick: base * 0.92,
       normal: base,
       patient: base * 1.08,
       count: sorted.length,
-      confidence,
+      confidence: sorted.length >= 6 ? "Orta" : sorted.length >= 3 ? "Düşük-Orta" : "Düşük",
       date: new Date().toLocaleDateString("tr-TR")
     };
     setResult(output);
     setTab("result");
+    setMessage("");
   }
 
   function save() {
@@ -64,7 +132,7 @@ export default function App() {
     const next = [{ ...result, id: Date.now() }, ...portfolio];
     setPortfolio(next);
     localStorage.setItem("parselix_portfolio", JSON.stringify(next));
-    alert("Değerleme portföyüne kaydedildi.");
+    setMessage("Değerleme portföye kaydedildi.");
   }
 
   function remove(id) {
@@ -73,26 +141,8 @@ export default function App() {
     localStorage.setItem("parselix_portfolio", JSON.stringify(next));
   }
 
-  function officialParcel() {
-    window.open("https://parselsorgu.tkgm.gov.tr/", "_blank");
-  }
-
-  function mapSearch(item = form) {
-    const q = encodeURIComponent([
-      item.neighborhood, item.district, item.city
-    ].filter(Boolean).join(", "));
-    if (!q) return alert("Önce konum bilgilerini gir.");
-    window.open("https://www.openstreetmap.org/search?query=" + q, "_blank");
-  }
-
-  function listingSearch() {
-    const q = encodeURIComponent([form.type, form.neighborhood, form.district, form.city].filter(Boolean).join(" "));
-    window.open("https://www.google.com/search?q=" + q + "+satılık+gayrimenkul+ilanları", "_blank");
-  }
-
   function pdf() {
-    if (!result) return;
-    window.print();
+    if (result) window.print();
   }
 
   return (
@@ -107,105 +157,164 @@ export default function App() {
 
       <section className="hero">
         <div className="eyebrow">AKILLI GAYRİMENKUL ANALİZİ</div>
-        <h1>Gayrimenkulünün <em>gerçek değerini</em> keşfet.</h1>
-        <p>Konumunu, emsal fiyatları ve taşınmaz özelliklerini analiz et.</p>
+        <h1>Taşınmazını bul. <em>Değerini öğren.</em></h1>
+        <p>Adresini veya parsel bilgilerini gir. Konum bilgilerini otomatik bulalım.</p>
       </section>
 
       <nav className="tabs">
-        <button className={tab==="analysis"?"active":""} onClick={()=>setTab("analysis")}>Yeni analiz</button>
-        <button className={tab==="result"?"active":""} onClick={()=>setTab("result")} disabled={!result}>Sonuç</button>
-        <button className={tab==="portfolio"?"active":""} onClick={()=>setTab("portfolio")}>Portföy ({portfolio.length})</button>
+        <button className={tab === "analysis" ? "active" : ""} onClick={() => setTab("analysis")}>Yeni arama</button>
+        <button className={tab === "result" ? "active" : ""} onClick={() => setTab("result")} disabled={!result}>Sonuç</button>
+        <button className={tab === "portfolio" ? "active" : ""} onClick={() => setTab("portfolio")}>Portföy ({portfolio.length})</button>
       </nav>
 
-      {tab === "analysis" && <form className="panel" onSubmit={analyze}>
-        <h2>Yeni değerleme</h2>
-        <p className="muted">Gayrimenkul bilgilerini girerek başla.</p>
+      {tab === "analysis" && (
+        <form className="panel" onSubmit={analyze}>
+          <h2>Taşınmazını bul</h2>
+          <p className="muted">Önce adres veya parsel bilgisiyle arama yap.</p>
 
-        <label>Gayrimenkul türü</label>
-        <div className="types">
-          {TYPES.map(t=><button type="button" key={t} className={form.type===t?"selected":""} onClick={()=>update("type",t)}>{t}</button>)}
-        </div>
+          <div className="types">
+            {TYPES.map(t => (
+              <button type="button" key={t}
+                className={form.type === t ? "selected" : ""}
+                onClick={() => update("type", t)}>{t}</button>
+            ))}
+          </div>
 
-        <div className="field"><label>İl</label><input value={form.city} onChange={e=>update("city",e.target.value)} placeholder="Örn. İzmir" required /></div>
-        <div className="field"><label>İlçe</label><input value={form.district} onChange={e=>update("district",e.target.value)} placeholder="Örn. Karabağlar" required /></div>
-        <div className="field"><label>Mahalle / Köy</label><input value={form.neighborhood} onChange={e=>update("neighborhood",e.target.value)} placeholder="Mahalle veya köy adı" /></div>
+          <div className="searchModes">
+            <button type="button" className={mode === "address" ? "selected" : ""}
+              onClick={() => { setMode("address"); setMessage(""); }}>Adres ile bul</button>
+            <button type="button" className={mode === "parcel" ? "selected" : ""}
+              onClick={() => { setMode("parcel"); setMessage(""); }}>Ada / Parsel ile bul</button>
+          </div>
 
-        <div className="two">
-          <div className="field"><label>Ada</label><input value={form.ada} onChange={e=>update("ada",e.target.value)} placeholder="Ada no" /></div>
-          <div className="field"><label>Parsel</label><input value={form.parcel} onChange={e=>update("parcel",e.target.value)} placeholder="Parsel no" /></div>
-        </div>
-        <div className="field"><label>Alan (m²)</label><input type="number" min="1" value={form.area} onChange={e=>update("area",e.target.value)} placeholder="Örn. 500" required /></div>
-        <div className="field"><label>İmar / kullanım durumu</label><input value={form.zoning} onChange={e=>update("zoning",e.target.value)} placeholder="Örn. Konut imarlı, tarla, bilinmiyor" /></div>
+          {mode === "address" ? (
+            <>
+              <div className="field">
+                <label>Adres veya konum</label>
+                <input value={form.address}
+                  onChange={e => update("address", e.target.value)}
+                  placeholder="Örn. İzmir Karabağlar, mahalle veya sokak" />
+              </div>
+              <button type="button" className="primary" onClick={findAddress} disabled={loading}>
+                {loading ? "Aranıyor..." : "Adresi otomatik bul"}
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="field">
+                <label>İl / İlçe / Mahalle</label>
+                <input value={form.address}
+                  onChange={e => update("address", e.target.value)}
+                  placeholder="Örn. İzmir, Karabağlar, mahalle" />
+              </div>
+              <div className="two">
+                <div className="field">
+                  <label>Ada</label>
+                  <input value={form.ada} onChange={e => update("ada", e.target.value)} placeholder="Ada no" />
+                </div>
+                <div className="field">
+                  <label>Parsel</label>
+                  <input value={form.parcel} onChange={e => update("parcel", e.target.value)} placeholder="Parsel no" />
+                </div>
+              </div>
+              <button type="button" className="primary" onClick={openParcel}>Resmî parsel sorgusunu aç</button>
+              <small className="hint">Ada ve parsel numarası tek başına yeterli olmayabilir. TKGM ekranında il, ilçe ve mahalle seçerek doğrulama yapın.</small>
+            </>
+          )}
 
-        {(form.type==="Daire" || form.type==="Villa" || form.type==="Bina") && <div className="two">
-          <div className="field"><label>Oda sayısı</label><input value={form.rooms} onChange={e=>update("rooms",e.target.value)} placeholder="3+1" /></div>
-          <div className="field"><label>Bina yaşı</label><input value={form.age} onChange={e=>update("age",e.target.value)} placeholder="Örn. 10" /></div>
-        </div>}
-        {(form.type==="Daire" || form.type==="Villa") && <div className="field"><label>Bulunduğu kat</label><input value={form.floor} onChange={e=>update("floor",e.target.value)} placeholder="Örn. 2" /></div>}
+          {message && <div className="notice">{message}</div>}
 
-        <div className="field">
-          <label>Emsal m² fiyatları (TL)</label>
-          <textarea value={form.comps} onChange={e=>update("comps",e.target.value)} placeholder="Örn. 12500, 13200, 11800, 14000" rows="3" />
-          <small>Benzer taşınmazların ilan fiyatlarından m² değerlerini gir. Birden fazla değeri virgülle ayır.</small>
-        </div>
-        <div className="field"><label>Ek notlar</label><textarea value={form.notes} onChange={e=>update("notes",e.target.value)} placeholder="Yola cephe, manzara, altyapı, hisseli tapu vb." rows="2" /></div>
+          <h3>Bulunan konum bilgileri</h3>
+          <div className="autoInfo">
+            <div><small>İl</small><strong>{form.city || "Henüz bulunmadı"}</strong></div>
+            <div><small>İlçe</small><strong>{form.district || "Henüz bulunmadı"}</strong></div>
+            <div><small>Mahalle / Köy</small><strong>{form.neighborhood || "Henüz bulunmadı"}</strong></div>
+            <div><small>Koordinat</small><strong>{form.lat && form.lon ? `${Number(form.lat).toFixed(5)}, ${Number(form.lon).toFixed(5)}` : "Henüz bulunmadı"}</strong></div>
+          </div>
+          <button type="button" className="secondary full" onClick={openMap}>Haritada görüntüle</button>
 
-        <button className="primary" type="submit">Gayrimenkulü analiz et →</button>
-        <div className="buttonrow">
-          <button type="button" className="secondary" onClick={officialParcel}>Resmî parsel sorgula ↗</button>
-          <button type="button" className="secondary" onClick={()=>mapSearch()}>Haritada ara ↗</button>
-        </div>
-        <button type="button" className="secondary full" onClick={listingSearch}>Bölgedeki emsal ilanları araştır ↗</button>
-      </form>}
-
-      {tab === "result" && result && <section className="panel report" id="report">
-        <div className="eyebrow">DEĞERLEME RAPORU · {result.date}</div>
-        <h2>{result.city} / {result.district}</h2>
-        <p className="muted">{result.neighborhood} · {result.type} · {result.area.toLocaleString("tr-TR")} m²</p>
-        <div className="estimate">
-          <small>EMSAL MEDYAN m² FİYATI</small>
-          <strong>{money(result.median)}</strong>
-          <small>{result.count} adet kullanıcı tarafından girilmiş emsal fiyat</small>
-        </div>
-        <h3>Satış fiyatı senaryoları</h3>
-        <div className="price"><span>Hızlı satış</span><strong>{money(result.quick)}</strong></div>
-        <div className="price featured"><span>Normal satış</span><strong>{money(result.normal)}</strong></div>
-        <div className="price"><span>Bekleyerek satış</span><strong>{money(result.patient)}</strong></div>
-        <p className="muted">Bu senaryolar, girilen emsal medyanına uygulanan yaklaşık %8 düşük / %8 yüksek fiyat varsayımlarıdır; gerçekleşmiş satış verisi değildir.</p>
-        <div className="notice"><strong>Veri güven seviyesi: {result.confidence}</strong><br/>Hesaplama yalnızca senin girdiğin emsal m² fiyatlarının medyanına dayanır. İlanların doğruluğu bağımsız olarak teyit edilmemiştir.</div>
-        <h3>Taşınmaz bilgileri</h3>
-        <p>Ada: {result.ada || "Belirtilmedi"} · Parsel: {result.parcel || "Belirtilmedi"}</p>
-        <p>İmar: {result.zoning || "Belirtilmedi"}</p>
-        <p>Notlar: {result.notes || "Yok"}</p>
-        <div className="buttonrow">
-          <button className="primary" onClick={save}>Portföye kaydet</button>
-          <button className="secondary" onClick={pdf}>PDF / Yazdır</button>
-        </div>
-        <button className="secondary full" onClick={()=>mapSearch(result)}>Haritada görüntüle ↗</button>
-      </section>}
-
-      {tab === "portfolio" && <section className="panel">
-        <h2>Kayıtlı portföy</h2>
-        {portfolio.length===0 ? <p className="muted">Henüz kayıtlı değerleme yok. İlk analizini yapıp portföyüne kaydedebilirsin.</p> :
-          portfolio.map(item=><article className="saved" key={item.id}>
-            <strong>{item.city} / {item.district}</strong>
-            <p>{item.type} · {item.area} m² · {item.date}</p>
-            <b>{money(item.normal)}</b>
-            <div className="buttonrow">
-              <button className="secondary" onClick={()=>{setResult(item);setTab("result");}}>Raporu aç</button>
-              <button className="secondary danger" onClick={()=>remove(item.id)}>Sil</button>
+          <h3>Değerleme için gerekli bilgiler</h3>
+          <div className="field">
+            <label>Alan (m²)</label>
+            <input type="number" min="1" value={form.area}
+              onChange={e => update("area", e.target.value)}
+              placeholder="Resmî parsel alanı doğrulanınca girilecek" />
+          </div>
+          <div className="field">
+            <label>İmar / kullanım durumu (varsa)</label>
+            <input value={form.zoning} onChange={e => update("zoning", e.target.value)}
+              placeholder="Resmî imar verisi henüz bağlı değil" />
+          </div>
+          {(form.type === "Daire" || form.type === "Villa" || form.type === "Bina") && (
+            <div className="two">
+              <div className="field"><label>Oda sayısı</label>
+                <input value={form.rooms} onChange={e => update("rooms", e.target.value)} placeholder="3+1" /></div>
+              <div className="field"><label>Bina yaşı</label>
+                <input value={form.age} onChange={e => update("age", e.target.value)} placeholder="Yıl" /></div>
             </div>
-          </article>)}
-      </section>}
+          )}
+          <div className="field">
+            <label>Emsal m² fiyatları (TL)</label>
+            <textarea value={form.comps} onChange={e => update("comps", e.target.value)}
+              placeholder="Örn. 12500; 13200; 11800" rows="2" />
+            <small>Otomatik ilan ve gerçekleşmiş satış verisi entegrasyonu henüz yapılmadı. Bu alana doğruladığınız emsal fiyatları girin.</small>
+          </div>
+          <button className="primary" type="submit">Değerleme hesapla →</button>
+          <div className="notice">
+            <strong>Veri şeffaflığı:</strong> Adres araması harita konumunu bulur; resmî tapu alanı, mülkiyet ve imar bilgisi anlamına gelmez. Bu bilgiler yalnızca yetkili veri bağlantısı sağlandığında otomatik doldurulacaktır.
+          </div>
+        </form>
+      )}
+
+      {tab === "result" && result && (
+        <section className="panel report">
+          <div className="eyebrow">DEĞERLEME RAPORU · {result.date}</div>
+          <h2>{result.city} / {result.district}</h2>
+          <p className="muted">{result.neighborhood} · {result.type} · {result.area.toLocaleString("tr-TR")} m²</p>
+          <div className="estimate">
+            <small>GİRİLEN EMSALLERİN MEDYAN m² FİYATI</small>
+            <strong>{money(result.median)}</strong>
+            <small>{result.count} emsal fiyat</small>
+          </div>
+          <h3>Satış fiyatı senaryoları</h3>
+          <div className="price"><span>Hızlı satış</span><strong>{money(result.quick)}</strong></div>
+          <div className="price featured"><span>Normal senaryo</span><strong>{money(result.normal)}</strong></div>
+          <div className="price"><span>Bekleyerek satış</span><strong>{money(result.patient)}</strong></div>
+          <p className="muted">Bunlar girilen emsal medyanına uygulanan varsayımsal oranlardır; gerçekleşmiş satış fiyatı veya resmî ekspertiz değildir.</p>
+          <div className="notice">Veri güven seviyesi: {result.confidence}. Hesaplama girilen emsal fiyatlarına dayanır; ilanlar bağımsız doğrulanmamıştır.</div>
+          <p>Ada: {result.ada || "Belirtilmedi"} · Parsel: {result.parcel || "Belirtilmedi"}</p>
+          <p>İmar: {result.zoning || "Belirtilmedi"}</p>
+          <div className="buttonrow">
+            <button className="primary" onClick={save}>Portföye kaydet</button>
+            <button className="secondary" onClick={pdf}>PDF / Yazdır</button>
+          </div>
+        </section>
+      )}
+
+      {tab === "portfolio" && (
+        <section className="panel">
+          <h2>Kayıtlı portföy</h2>
+          {!portfolio.length ? <p className="muted">Henüz kayıtlı taşınmaz yok.</p> :
+            portfolio.map(item => (
+              <article className="saved" key={item.id}>
+                <strong>{item.city} / {item.district}</strong>
+                <p>{item.type} · {item.area} m² · {item.date}</p>
+                <b>{money(item.normal)}</b>
+                <div className="buttonrow">
+                  <button className="secondary" onClick={() => { setResult(item); setTab("result"); }}>Raporu aç</button>
+                  <button className="secondary danger" onClick={() => remove(item.id)}>Sil</button>
+                </div>
+              </article>
+            ))}
+        </section>
+      )}
 
       <section className="panel links">
-        <h2>Resmî ve araştırma kaynakları</h2>
+        <h2>Resmî kaynaklar</h2>
         <a href="https://parselsorgu.tkgm.gov.tr/" target="_blank" rel="noreferrer">TKGM Parsel Sorgu ↗</a>
         <a href="https://e-plan.gov.tr/" target="_blank" rel="noreferrer">e-Plan imar planları ↗</a>
         <a href="https://www.openstreetmap.org/" target="_blank" rel="noreferrer">OpenStreetMap ↗</a>
-        <p className="muted">Kaynak bağlantıları dış hizmetleri açar. Bu sürümde resmî kayıtlar otomatik çekilmez.</p>
       </section>
-
       <footer>PARSELIX · Gayrimenkul Zekâsı<br/>Ücretsiz · Reklamsız</footer>
     </main>
   );
