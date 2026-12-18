@@ -26,7 +26,7 @@ jobs:
           java-version: 21
 
       - name: Android SDK kur
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
 
       - name: Android paketlerini hazırla
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
