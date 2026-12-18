@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">PARSELIX</string>
+    <string name="title_activity_main">PARSELIX</string>
+    <string name="package_name">com.parselix.app</string>
+    <string name="custom_url_scheme">com.parselix.app</string>
+</resources>
